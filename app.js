@@ -114,8 +114,8 @@ async function decode11k(blob) {
   for (let i = 0; i < out.length; i++) out[i] = (d[2 * i] + d[2 * i + 1]) / 2;
   return out;
 }
-function detectChords(blob, onProgress) {
-  return decode11k(blob).then((samples) => new Promise((res, rej) => {
+function runWorker(samples, onProgress) {
+  return new Promise((res, rej) => {
     const w = new Worker('detect-worker.js');
     w.onmessage = (e) => {
       if (e.data.progress != null) onProgress(e.data.progress);
@@ -124,7 +124,95 @@ function detectChords(blob, onProgress) {
     };
     w.onerror = (e) => { w.terminate(); rej(new Error(e.message || 'worker gagal')); };
     w.postMessage({ samples, sr: 11025 }, [samples.buffer]);
-  }));
+  });
+}
+function detectChords(blob, onProgress) { return decode11k(blob).then((samples) => runWorker(samples, onProgress)); }
+
+/* ---------- Dengarkan lewat mikrofon (untuk lagu streaming) ---------- */
+async function listenAndDetect() {
+  const S = cur; if (!S) return;
+  const song = S.song, p = S.player;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return toast('Mikrofon tidak tersedia (perlu HTTPS / Safari terbaru)');
+  const msg = h('div', { class: 'mut' }, 'Meminta izin mikrofon…');
+  const bar = h('i'), lvl = h('i', { style: 'background:var(--tone)' });
+  const go = h('button', { class: 'pill pri', style: 'width:100%;margin:6px 0', hidden: true }, '▶ Putar lagu dari awal & rekam');
+  const fin = h('button', { class: 'pill', style: 'width:100%;margin:6px 0', hidden: true }, 'Selesai & analisis sekarang');
+  const cancel = h('button', { class: 'pill danger', style: 'width:100%;margin:6px 0' }, 'Batal');
+  openSheet([h('h2', {}, 'Dengarkan lagu'),
+    h('div', { class: 'note' }, 'App merekam suara lagu dari speaker lewat mikrofon, sambil lagu diputar di sini. Naikkan volume, usahakan ruangan sepi, jangan pakai headphone, dan jangan dijeda atau digeser sampai selesai. Butuh satu kali putar penuh.'),
+    msg, h('div', { class: 'bar' }, bar), h('div', { class: 'lab' }, 'Level suara'), h('div', { class: 'bar' }, lvl), go, fin, cancel]);
+  $('#sheet').onclick = null;
+
+  let stream, ctx, proc, src, mute, done = false, started = false, peak = 0, notPlaying = 0, poll;
+  const chunks = [], map = []; // map: [detik rekaman, detik video]
+  const cleanup = () => {
+    clearInterval(poll);
+    try { proc && (proc.onaudioprocess = null, proc.disconnect()); src && src.disconnect(); } catch {}
+    try { stream && stream.getTracks().forEach((t) => t.stop()); } catch {}
+    try { ctx && ctx.close(); } catch {}
+  };
+  cancel.onclick = () => { done = true; cleanup(); try { p.pause(); } catch {} closeSheet(); };
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+  } catch { closeSheet(); return toast('Izin mikrofon ditolak. Aktifkan di Pengaturan Safari untuk situs ini.'); }
+  const AC = window.AudioContext || window.webkitAudioContext;
+  ctx = new AC(); if (ctx.resume) await ctx.resume();
+  src = ctx.createMediaStreamSource(stream);
+  proc = ctx.createScriptProcessor(4096, 1, 1);
+  mute = ctx.createGain(); mute.gain.value = 0;
+  const ratio = ctx.sampleRate / 11025;
+  let acc = 0, cnt = 0, pos = 0, next = ratio, total = 0;
+  proc.onaudioprocess = (e) => {
+    const d = e.inputBuffer.getChannelData(0);
+    const out = new Float32Array(Math.ceil(d.length / ratio) + 1); let n = 0, pk = 0;
+    for (let i = 0; i < d.length; i++) {
+      const v = d[i]; if (v > pk) pk = v; else if (-v > pk) pk = -v;
+      acc += v; cnt++; pos++;
+      if (pos >= next) { out[n++] = acc / cnt; acc = 0; cnt = 0; next += ratio; }
+    }
+    chunks.push(out.subarray(0, n)); total += n; peak = Math.max(peak * 0.9, pk);
+    if (started) map.push([total / 11025, p.time()]);
+    lvl.dataset.v = Math.min(1, pk * 4);
+  };
+  src.connect(proc); proc.connect(mute); mute.connect(ctx.destination);
+  msg.textContent = 'Mikrofon siap. Tekan tombol di bawah, lagu akan diputar dari awal.';
+  go.hidden = false;
+  go.onclick = () => {
+    go.hidden = true; fin.hidden = false; started = true;
+    setRate(1); p.seek(0); p.play();
+    msg.textContent = 'Merekam… biarkan lagu berjalan sampai selesai.';
+  };
+  const finish = async () => {
+    if (done) return; done = true; cleanup(); try { p.pause(); } catch {}
+    go.hidden = true; fin.hidden = true; cancel.hidden = true;
+    // offset rekaman -> waktu video (median)
+    const diffs = map.filter((m) => m[1] > 1).map((m) => m[1] - m[0]).sort((a, b) => a - b);
+    if (!diffs.length) { closeSheet(); return toast('Lagu belum sempat berjalan, tidak ada yang direkam'); }
+    const offset = diffs[diffs.length >> 1];
+    const all = new Float32Array(total); let o = 0; for (const c of chunks) { all.set(c, o); o += c.length; }
+    const skip = Math.max(0, Math.round(-offset * 11025));
+    const samples = all.subarray(Math.min(skip, all.length));
+    if (peak < 0.002 && samples.reduce((m, v) => Math.max(m, Math.abs(v)), 0) < 0.01) { closeSheet(); return toast('Suara lagu tidak terdengar di mikrofon. Naikkan volume lalu coba lagi.'); }
+    msg.textContent = 'Menganalisis…'; bar.style.width = '0%';
+    try {
+      const r = await runWorker(Float32Array.from(samples), (q) => { bar.style.width = Math.round(q * 100) + '%'; });
+      if (!r.chords.length) throw new Error('tidak ada chord terdeteksi');
+      song.chords = r.chords; song.key = r.key ? r.key.name : song.key; song.detect = { conf: +r.confidence.toFixed(2), mic: true };
+      saveSongs(); closeSheet();
+      if (cur && cur.song.id === song.id) { buildItems(); buildLyrics(); renderNow(true); }
+      toast('Terdeteksi ' + r.chords.length + ' chord, kunci ' + (song.key || '?') + '. Karena lewat mikrofon, cek & koreksi bila perlu.');
+    } catch (e) { closeSheet(); toast('Analisis gagal: ' + e.message); }
+  };
+  fin.onclick = finish;
+  poll = setInterval(() => {
+    if (done) return;
+    const dur = p.duration(), t = p.time();
+    lvl.style.width = Math.round((+lvl.dataset.v || 0) * 100) + '%';
+    if (started && dur) bar.style.width = Math.min(100, Math.round(t / dur * 100)) + '%';
+    if (!started) return;
+    if (p.playing()) notPlaying = 0; else if (t > 1 || notPlaying > 0) notPlaying++;
+    if ((dur && t >= dur - 0.5) || notPlaying >= 12) finish();
+  }, 250);
 }
 
 /* ---------- Diagram SVG ---------- */
@@ -282,7 +370,7 @@ function openAdd() {
         h('button', { class: 'pill ' + (mode === 'file' ? 'on' : ''), onclick: () => { mode = 'file'; draw(); } }, 'Upload audio')),
       mode === 'yt'
         ? [h('label', { class: 'field' }, h('span', {}, 'Link YouTube / YouTube Music'), url),
-           h('div', { class: 'note' }, 'Video diputar lewat pemutar resmi YouTube (slowdown & loop bisa dipakai). Audionya tidak bisa dianalisis, jadi chord diisi dengan tap saat lagu berjalan, atau ditempel dari chart.')]
+           h('div', { class: 'note' }, 'Video diputar lewat pemutar resmi YouTube (slowdown & loop bisa dipakai). Untuk chord, tekan 🎧 Dengarkan: app merekam lagunya lewat mikrofon selama satu kali putar, lalu mendeteksi chord. Tidak ada yang diunduh.')]
         : [h('label', { class: 'field' }, h('span', {}, 'File audio (MP3, M4A, WAV…)'), file),
            h('label', { class: 'row nowrap', style: 'gap:10px' }, det, h('span', {}, 'Deteksi chord otomatis setelah upload')),
            h('div', { class: 'note' }, 'Deteksi hanya mengenali chord mayor/minor dan paling akurat pada lagu dengan gitar/piano jelas. Anggap hasilnya draf, lalu koreksi.')],
@@ -425,7 +513,7 @@ async function openSong(id, blob) {
   document.addEventListener('keydown', S.onKey);
   S.timer = setInterval(tick, 100);
   buildItems(); buildLyrics(); renderNow(true); applyViews(); renderLoop(); updateTr();
-  if (!song.chords.length) S.el.now.replaceChildren(h('div', { class: 'meta' }, h('b', {}, 'Belum ada chord. '), h('span', { class: 'mut' }, song.src.type === 'yt' ? 'Buka ✎ Edit, lalu tandai chord sambil lagu berjalan atau tempel chord ber-timestamp.' : 'Buka ✎ Edit untuk deteksi ulang atau isi manual.')));
+  if (!song.chords.length) S.el.now.replaceChildren(h('div', { class: 'meta' }, h('b', {}, 'Belum ada chord. '), h('span', { class: 'mut' }, 'Biarkan app mendengarkan lagunya, atau isi manual lewat ✎ Edit.'), h('div', { class: 'row' }, h('button', { class: 'pill pri', onclick: listenAndDetect }, '🎧 Dengarkan & deteksi chord'))));
 }
 
 function togglePlay() { const p = cur.player; if (!p.ready()) return; p.playing() ? p.pause() : p.play(); }
@@ -570,6 +658,7 @@ function openEditor(song, tab) {
         dia.length ? [h('div', { class: 'lab' }, 'Tandai cepat · kunci ' + song.key), h('div', { class: 'row' }, dia.map((n) => h('button', { class: 'chip', onclick: () => add(n) }, n)))] : h('div', { class: 'mut small' }, 'Isi kunci di tab Info agar tombol tandai cepat muncul.'),
         h('div', { class: 'row' }, root, qual, h('button', { class: 'pill sm pri', onclick: () => add(root.value + qual.value) }, 'Tandai')),
         ta, info,
+        h('div', { class: 'row' }, h('button', { class: 'pill sm pri', onclick: () => { closeSheet(); listenAndDetect(); } }, '🎧 Dengarkan lewat mikrofon')),
         song.src.type === 'file' ? h('div', { class: 'row' }, h('button', { class: 'pill sm', onclick: async () => { const b = await idbGet(song.id); if (!b) return toast('File audio tidak ditemukan'); closeSheet(); runDetect(song, b); } }, 'Deteksi ulang otomatis')) : null,
         h('div', { class: 'row' }, h('button', { class: 'pill sm danger', onclick: () => { if (confirm('Hapus semua chord lagu ini?')) { song.chords = []; commit(); draw(); } } }, 'Kosongkan chord')));
     } else if (tab === 'lyrics') {
