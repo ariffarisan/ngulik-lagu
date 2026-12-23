@@ -147,7 +147,88 @@
     return { chords: out, key: estimateKey(sum), confidence: confSum / frames, duration };
   }
 
-  const api = { analyze, estimateKey };
+
+  /* ---------- Nada per nada (perkiraan) ----------
+     Bass: YIN pada sinyal yang di-lowpass (satu nada per waktu).
+     Piano/harmoni: puncak spektrum per semitone + penekanan harmonik (kasar). */
+  function lowpass(x, sr, fc, stages) {
+    const a = Math.exp(-2 * Math.PI * fc / sr), y = Float32Array.from(x);
+    for (let s = 0; s < stages; s++) { let p = 0; for (let i = 0; i < y.length; i++) { p = a * p + (1 - a) * y[i]; y[i] = p; } }
+    return y;
+  }
+  function analyzeNotes(x, sr, onProgress) {
+    const prog = (p) => onProgress && onProgress(p);
+    // ---- bass ----
+    const lp = lowpass(x, sr, 220, 3);
+    const W = 768, H = 512, TMIN = Math.floor(sr / 270), TMAX = Math.floor(sr / 38);
+    const nF = Math.max(0, Math.floor((lp.length - W - TMAX) / H) + 1);
+    const rms = new Float32Array(nF);
+    for (let f = 0; f < nF; f++) { let e = 0; const o = f * H; for (let j = 0; j < W; j++) e += lp[o + j] * lp[o + j]; rms[f] = Math.sqrt(e / W); }
+    const sr2 = Array.from(rms).sort((a, b) => a - b);
+    const gate = (sr2[Math.floor(nF * 0.95)] || 0) * 0.18;
+    const midi = new Int16Array(nF).fill(-1), d = new Float32Array(TMAX + 2), d2 = new Float32Array(TMAX + 2);
+    for (let f = 0; f < nF; f++) {
+      if (f % 100 === 0) prog(0.5 * f / Math.max(1, nF));
+      if (rms[f] < gate) continue;
+      const o = f * H;
+      for (let tau = 1; tau <= TMAX; tau++) { let sum = 0; for (let j = 0; j < W; j++) { const df = lp[o + j] - lp[o + j + tau]; sum += df * df; } d[tau] = sum; }
+      let run = 0; d2[0] = 1;
+      for (let tau = 1; tau <= TMAX; tau++) { run += d[tau]; d2[tau] = d[tau] * tau / (run || 1e-12); }
+      let tau = -1;
+      for (let t = TMIN; t < TMAX; t++) { if (d2[t] < 0.18) { while (t + 1 < TMAX && d2[t + 1] < d2[t]) t++; tau = t; break; } }
+      if (tau < 0) continue;
+      const a = d2[tau - 1], b = d2[tau], c = d2[tau + 1], den = a - 2 * b + c;
+      const tr = den ? tau + 0.5 * (a - c) / den : tau;
+      const m = Math.round(69 + 12 * Math.log2((sr / tr) / 440));
+      if (m >= 28 && m <= 60) midi[f] = m;
+    }
+    // median-3, lalu jadikan event nada
+    const sm = midi.slice();
+    for (let f = 1; f < nF - 1; f++) { const a = midi[f - 1], b = midi[f], c = midi[f + 1]; if (a === c && a !== b) sm[f] = a; }
+    const bass = []; let f = 0;
+    while (f < nF) {
+      if (sm[f] < 0) { f++; continue; }
+      let e = f; while (e + 1 < nF && (sm[e + 1] === sm[f] || (sm[e + 1] < 0 && e + 2 < nF && sm[e + 2] === sm[f]))) e++;
+      const n = e - f + 1;
+      if (n >= 2) bass.push([+((f * H + W / 2) / sr).toFixed(3), +(n * H / sr).toFixed(3), sm[f]]);
+      f = e + 1;
+    }
+    // ---- harmoni / piano ----
+    const N = 4096, HP = 1024, lo = 52, hi = 88;
+    const nP = Math.max(0, Math.floor((x.length - N) / HP) + 1);
+    const win = new Float64Array(N); for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (N - 1));
+    const re = new Float64Array(N), im = new Float64Array(N), mag = new Float64Array(N / 2);
+    const fr = (m) => 440 * Math.pow(2, (m - 69) / 12);
+    const bLo = [], bHi = []; for (let m = lo - 1; m <= hi + 1; m++) { bLo[m] = Math.max(1, Math.floor(fr(m - 0.45) * N / sr)); bHi[m] = Math.min(N / 2 - 1, Math.ceil(fr(m + 0.45) * N / sr)); }
+    const frames = [], en = new Float64Array(nP);
+    const E = new Float64Array(hi + 2);
+    for (let p = 0; p < nP; p++) {
+      if (p % 60 === 0) prog(0.5 + 0.5 * p / Math.max(1, nP));
+      const o = p * HP; let e = 0;
+      for (let i = 0; i < N; i++) { const v = x[o + i]; re[i] = v * win[i]; im[i] = 0; e += v * v; }
+      en[p] = Math.sqrt(e / N);
+      fft(re, im);
+      for (let k = 1; k < N / 2; k++) mag[k] = Math.hypot(re[k], im[k]);
+      let mx = 1e-12;
+      for (let m = lo; m <= hi; m++) { let v = 0; for (let k = bLo[m]; k <= bHi[m]; k++) if (mag[k] > v) v = mag[k]; E[m] = v; if (v > mx) mx = v; }
+      E[lo - 1] = 0; E[hi + 1] = 0;
+      const peaks = [];
+      for (let m = lo; m <= hi; m++) if (E[m] >= 0.28 * mx && E[m] >= E[m - 1] && E[m] >= E[m + 1]) peaks.push(m);
+      const keep = peaks.filter((m) => !peaks.some((q) => (q === m - 12 && E[q] >= 0.5 * E[m]) || (q === m - 19 && E[q] >= 0.6 * E[m]) || (q === m - 24 && E[q] >= 0.6 * E[m])));
+      keep.sort((a, b) => E[b] - E[a]);
+      frames.push(keep.slice(0, 5));
+    }
+    const sorted = Array.from(en).sort((a, b) => a - b), pg = (sorted[Math.floor(nP * 0.5)] || 0) * 0.1;
+    const pf = frames.map((cur, p) => {
+      if (en[p] < pg) return '';
+      const pv = frames[p - 1] || [], nx = frames[p + 1] || [];
+      return cur.filter((m) => pv.includes(m) || nx.includes(m)).sort((a, b) => a - b).join(',');
+    });
+    prog(1);
+    return { sr, hop: HP / sr, win: N / 2 / sr, pf: pf.join(';'), bass };
+  }
+
+  const api = { analyze, analyzeNotes, estimateKey };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Detect = api;
 })(typeof self !== 'undefined' ? self : this);

@@ -31,7 +31,7 @@ const LS = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { toast('Penyimpanan penuh / diblokir'); } }
 };
 let songs = LS.get('ngulik.songs', []);
-let settings = Object.assign({ views: { piano: true, guitar: true, bass: false, lyrics: true }, beginner: true }, LS.get('ngulik.settings', {}));
+let settings = Object.assign({ views: { piano: true, guitar: true, bass: false, lyrics: true }, beginner: true, liveNotes: true }, LS.get('ngulik.settings', {}));
 const saveSongs = () => LS.set('ngulik.songs', songs);
 const saveSettings = () => LS.set('ngulik.settings', settings);
 
@@ -197,9 +197,9 @@ async function listenAndDetect() {
     try {
       const r = await runWorker(Float32Array.from(samples), (q) => { bar.style.width = Math.round(q * 100) + '%'; });
       if (!r.chords.length) throw new Error('tidak ada chord terdeteksi');
-      song.chords = r.chords; song.key = r.key ? r.key.name : song.key; song.detect = { conf: +r.confidence.toFixed(2), mic: true };
+      song.chords = r.chords; song.key = r.key ? r.key.name : song.key; song.detect = { conf: +r.confidence.toFixed(2), mic: true }; song.notes = r.notes || null;
       saveSongs(); closeSheet();
-      if (cur && cur.song.id === song.id) { buildItems(); buildLyrics(); renderNow(true); }
+      if (cur && cur.song.id === song.id) openSong(song.id);
       toast('Terdeteksi ' + r.chords.length + ' chord, kunci ' + (song.key || '?') + '. Karena lewat mikrofon, cek & koreksi bila perlu.');
     } catch (e) { closeSheet(); toast('Analisis gagal: ' + e.message); }
   };
@@ -269,6 +269,27 @@ function pianoSVG(c) {
   return s + '</svg>';
 }
 
+
+function pianoLiveSVG() {
+  const W = 14, H = 96, BH = 58, lo = 36, hi = 83, white = [0, 2, 4, 5, 7, 9, 11];
+  const ws = []; for (let m = lo; m <= hi; m++) if (white.includes(m % 12)) ws.push(m);
+  const idx = new Map(ws.map((m, i) => [m, i]));
+  let s = `<svg viewBox="0 0 ${ws.length * W} ${H + 4}" role="img" aria-label="Piano real time">`;
+  ws.forEach((m, i) => (s += `<rect data-m="${m}" data-d="#f2f3f7" x="${i * W + .5}" y="1" width="${W - 1}" height="${H}" rx="2" fill="#f2f3f7" stroke="#1b1e26"/>`));
+  for (let m = lo; m <= hi; m++) if (!white.includes(m % 12)) { const x = (idx.get(m - 1) + 1) * W - 4.5; s += `<rect data-m="${m}" data-d="#16181f" x="${x}" y="1" width="9" height="${BH}" rx="2" fill="#16181f" stroke="#000"/>`; }
+  [36, 48, 60, 72].forEach((m) => { const i = idx.get(m); if (i != null) s += `<text x="${i * W + W / 2}" y="${H - 3}" font-size="6" text-anchor="middle" fill="#888">C${m / 12 - 1}</text>`; });
+  return s + '</svg>';
+}
+function bassLiveSVG() {
+  const open = [28, 33, 38, 43], FW = 27, X0 = 30, ys = [86, 62, 38, 14];
+  let s = `<svg viewBox="0 0 370 118" role="img" aria-label="Bass real time">`;
+  for (let f = 0; f <= 12; f++) s += `<line x1="${X0 + f * FW}" x2="${X0 + f * FW}" y1="8" y2="92" stroke="${DIM}" stroke-width="${f === 0 ? 4 : 1.2}"/>`;
+  for (let i = 0; i < 4; i++) s += `<line x1="${X0}" x2="${X0 + 12 * FW}" y1="${ys[i]}" y2="${ys[i]}" stroke="#667" stroke-width="${[3, 2.5, 2, 1.6][i]}"/>`;
+  [3, 5, 7, 9, 12].forEach((f) => (s += `<text x="${X0 + (f - 0.5) * FW}" y="110" font-size="10" fill="#8b93a5" text-anchor="middle">${f}</text>`));
+  for (let i = 0; i < 4; i++) for (let f = 0; f <= 12; f++) s += `<circle data-m="${open[i] + f}" data-f="${f}" cx="${f === 0 ? 14 : X0 + (f - 0.5) * FW}" cy="${ys[i]}" r="10" fill="${ROOT}" opacity="0"/>`;
+  return s + '</svg>';
+}
+
 function bassPlan(c) {
   const rootPc = c.bass != null ? c.bass : c.root;
   const fifth = c.q === 'dim' || c.q === 'dim7' || c.q === 'm7b5' ? 6 : c.q === 'aug' ? 8 : 7;
@@ -303,7 +324,7 @@ const screen = $('#screen');
 
 function stopPlayer() {
   if (!cur) return;
-  clearInterval(cur.timer);
+  clearInterval(cur.timer); cancelAnimationFrame(cur.raf);
   try { cur.player && cur.player.destroy(); } catch {}
   document.removeEventListener('keydown', cur.onKey);
   cur = null;
@@ -409,9 +430,9 @@ async function runDetect(s, blob) {
   try {
     const r = await detectChords(blob, (p) => { bar.style.width = Math.round(p * 100) + '%'; msg.textContent = 'Menganalisis… ' + Math.round(p * 100) + '%'; });
     if (!r.chords.length) throw new Error('tidak ada chord terdeteksi');
-    s.chords = r.chords; s.key = r.key ? r.key.name : s.key; s.detect = { conf: +r.confidence.toFixed(2) };
+    s.chords = r.chords; s.key = r.key ? r.key.name : s.key; s.detect = { conf: +r.confidence.toFixed(2) }; s.notes = r.notes || null;
     saveSongs(); closeSheet();
-    if (cur && cur.song.id === s.id) { buildItems(); buildLyrics(); renderNow(true); }
+    if (cur && cur.song.id === s.id) openSong(s.id, blob);
     toast('Terdeteksi ' + r.chords.length + ' chord, kunci ' + (s.key || '?') + '. Cek & koreksi bila perlu.');
   } catch (e) {
     closeSheet(); toast('Deteksi gagal: ' + e.message);
@@ -489,6 +510,7 @@ async function openSong(id, blob) {
   const trLabel = h('span', { style: 'min-width:48px;text-align:center;font-weight:700' });
   const viewSeg = h('div', { class: 'row' }, [['piano', 'Piano'], ['guitar', 'Gitar'], ['bass', 'Bass'], ['lyrics', 'Lirik']].map(([k, l]) =>
     h('button', { class: 'pill sm ' + (settings.views[k] ? 'on' : ''), onclick: (e) => { settings.views[k] = !settings.views[k]; saveSettings(); e.currentTarget.classList.toggle('on', settings.views[k]); renderNow(true); applyViews(); } }, l)));
+  const liveBtn = song.notes ? h('button', { class: 'pill sm ' + (settings.liveNotes ? 'on' : ''), onclick: (e) => { settings.liveNotes = !settings.liveNotes; saveSettings(); e.currentTarget.classList.toggle('on', settings.liveNotes); renderNow(true); } }, 'Nada real time') : null;
   const begin = h('button', { class: 'pill sm ' + (settings.beginner ? 'on' : ''), onclick: (e) => { settings.beginner = !settings.beginner; saveSettings(); e.currentTarget.classList.toggle('on', settings.beginner); buildItems(); buildLyrics(); renderNow(true); } }, 'Mode pemula');
 
   S.el = {
@@ -506,14 +528,15 @@ async function openSong(id, blob) {
       h('button', { class: 'pill sm', onclick: () => { S.loop.b = S.player.time(); if (S.loop.a == null) S.loop.a = 0; S.loop.on = S.loop.b > S.loop.a; renderLoop(); } }, 'B'),
       h('button', { class: 'pill sm', onclick: loopChord }, '🔁 chord ini'),
       h('button', { class: 'pill sm', onclick: () => { S.loop = { a: null, b: null, on: false }; renderLoop(); } }, '✕'), loopInfo),
-    h('div', { class: 'row' }, viewSeg, begin, h('span', { class: 'grow' }), h('button', { class: 'pill sm', onclick: () => openEditor(song) }, '✎ Edit chord & lirik')),
+    h('div', { class: 'row' }, viewSeg, begin, liveBtn, h('span', { class: 'grow' }), h('button', { class: 'pill sm', onclick: () => openEditor(song) }, '✎ Edit chord & lirik')),
     S.el.now, S.el.strip, S.el.panels, S.el.lyr));
 
   S.onKey = (e) => { if (e.code === 'Space' && !/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) { e.preventDefault(); togglePlay(); } };
   document.addEventListener('keydown', S.onKey);
   S.timer = setInterval(tick, 100);
+  if (song.notes) { S.notes = song.notes; S.pf = song.notes.pf.split(';').map((x) => (x ? x.split(',').map(Number) : [])); S.bassEv = song.notes.bass; startLive(); }
   buildItems(); buildLyrics(); renderNow(true); applyViews(); renderLoop(); updateTr();
-  if (!song.chords.length) S.el.now.replaceChildren(h('div', { class: 'meta' }, h('b', {}, 'Belum ada chord. '), h('span', { class: 'mut' }, 'Biarkan app mendengarkan lagunya, atau isi manual lewat ✎ Edit.'), h('div', { class: 'row' }, h('button', { class: 'pill pri', onclick: listenAndDetect }, '🎧 Dengarkan & deteksi chord'))));
+  if (!song.chords.length) S.el.now.replaceChildren(h('div', { class: 'meta' }, h('b', {}, 'Belum ada chord. '), h('span', { class: 'mut' }, 'Tempel chart dari situs chord (otomatis disinkron ke lirik), atau biarkan app mendengarkan lagunya.'), h('div', { class: 'row' }, h('button', { class: 'pill pri', onclick: () => openEditor(song, 'chart') }, '📋 Tempel chord chart'), h('button', { class: 'pill', onclick: listenAndDetect }, '🎧 Dengarkan (mic)'))));
 }
 
 function togglePlay() { const p = cur.player; if (!p.ready()) return; p.playing() ? p.pause() : p.play(); }
@@ -567,10 +590,15 @@ function renderNow(force) {
       h('div', { class: 'next' }, nx ? 'Berikutnya: ' + nx.name + ' (' + fmtT(nx.t) + ')' : 'Chord terakhir'),
       settings.beginner && it.orig && T.name(T.shift(T.parse(it.orig), S.song.transpose)) !== it.name ? h('div', { class: 'mut small' }, 'Asli: ' + T.name(T.shift(T.parse(it.orig), S.song.transpose))) : null));
   const P = S.el.panels, v = settings.views, parts = [];
-  if (v.piano) parts.push(h('div', { class: 'panel' }, h('h3', {}, 'Piano / Keyboard', h('span', { class: 'mut', style: 'text-transform:none;letter-spacing:0' }, 'kuning = root')), h('div', { html: pianoSVG(it.c) }), h('div', { class: 'hint' }, 'Tangan kanan: ' + notes + ' · kiri: ' + T.MAJN[it.c.bass != null ? it.c.bass : it.c.root])));
+  const live = !!(S.notes && settings.liveNotes);
+  S.live = null; let pTxt = null, bTxt = null;
+  if (v.piano && live) { pTxt = h('div', { class: 'hint' }, 'Menunggu lagu diputar…'); parts.push(h('div', { class: 'panel' }, h('h3', {}, 'Piano / Keyboard', h('span', { class: 'tag' }, 'real time · perkiraan')), h('div', { html: pianoLiveSVG() }), pTxt)); }
+  else if (v.piano) parts.push(h('div', { class: 'panel' }, h('h3', {}, 'Piano / Keyboard', h('span', { class: 'mut', style: 'text-transform:none;letter-spacing:0' }, 'kuning = root')), h('div', { html: pianoSVG(it.c) }), h('div', { class: 'hint' }, 'Tangan kanan: ' + notes + ' · kiri: ' + T.MAJN[it.c.bass != null ? it.c.bass : it.c.root])));
   if (v.guitar) { const g = guitarSVG(it.c); parts.push(h('div', { class: 'panel' }, h('h3', {}, 'Gitar', g.simplified ? h('span', { class: 'tag' }, 'disederhanakan') : null), h('div', { html: g.svg, style: 'max-width:230px;margin:0 auto' }), h('div', { class: 'hint' }, 'Senar kiri→kanan: E A D G B e · kuning = root'))); }
-  if (v.bass) { const b = bassPlan(it.c); const sn = ['E', 'A', 'D', 'G'][b.si]; parts.push(h('div', { class: 'panel' }, h('h3', {}, 'Bass'), h('div', { html: bassSVG(it.c) }), h('div', { class: 'hint' }, 'Root ' + T.MAJN[b.rootPc] + ' (senar ' + sn + ' fret ' + b.f + ') · pola dasar R – 5 – 8 – 5'))); }
+  if (v.bass && live) { bTxt = h('div', { class: 'hint' }, 'Menunggu lagu diputar…'); parts.push(h('div', { class: 'panel' }, h('h3', {}, 'Bass', h('span', { class: 'tag' }, 'real time')), h('div', { html: bassLiveSVG() }), bTxt)); }
+  else if (v.bass) { const b = bassPlan(it.c); const sn = ['E', 'A', 'D', 'G'][b.si]; parts.push(h('div', { class: 'panel' }, h('h3', {}, 'Bass'), h('div', { html: bassSVG(it.c) }), h('div', { class: 'hint' }, 'Root ' + T.MAJN[b.rootPc] + ' (senar ' + sn + ' fret ' + b.f + ') · pola dasar R – 5 – 8 – 5'))); }
   P.replaceChildren(...parts);
+  if (live) S.live = { keys: new Map([...P.querySelectorAll('svg[aria-label="Piano real time"] rect[data-m]')].map((e) => [+e.dataset.m, e])), dots: [...P.querySelectorAll('svg[aria-label="Bass real time"] circle')], pTxt, bTxt, last: '' };
   [...S.el.strip.children].forEach((c, k) => c.classList.toggle('on', k === i));
   const ch = S.el.strip.children[i];
   if (ch) S.el.strip.scrollTo({ left: ch.offsetLeft - S.el.strip.clientWidth / 2 + ch.clientWidth / 2, behavior: force ? 'auto' : 'smooth' });
@@ -610,6 +638,36 @@ function buildLyrics() {
   S.lyrIdx = -1; S.lyrBody = body;
 }
 
+
+function startLive() {
+  const S = cur, NS = S.notes;
+  const fold = (m) => { while (m > 83) m -= 12; while (m < 36) m += 12; return m; };
+  const nm = (m) => T.MAJN[m % 12];
+  const loop = () => {
+    if (cur !== S) return;
+    S.raf = requestAnimationFrame(loop);
+    const L = S.live; if (!L) return;
+    const t = S.player.time();
+    const f = Math.max(0, Math.round((t - NS.win) / NS.hop));
+    const pn = S.pf[f] || [];
+    // bass: event terakhir yang mulai <= t
+    const ev = S.bassEv; let lo = 0, hi = ev.length - 1, k = -1;
+    while (lo <= hi) { const mid = (lo + hi) >> 1; if (ev[mid][0] <= t + 0.02) { k = mid; lo = mid + 1; } else hi = mid - 1; }
+    const bm = k >= 0 && t <= ev[k][0] + ev[k][1] + 0.06 ? ev[k][2] : -1;
+    const key = f + '|' + bm;
+    if (key === L.last) return;
+    L.last = key;
+    const on = new Set(pn.map(fold)), bk = bm >= 0 ? fold(bm) : -1;
+    L.keys.forEach((el, m) => el.setAttribute('fill', m === bk ? ROOT : on.has(m) ? TONE : el.dataset.d));
+    if (L.pTxt) L.pTxt.textContent = (bm >= 0 ? 'Bass ' + nm(bm) + ' · ' : '') + (pn.length ? 'Atas: ' + pn.map(nm).join(' ') : 'tidak ada nada terdeteksi');
+    let best = null;
+    for (const d of L.dots) { if (bm >= 0 && +d.dataset.m === bm) { if (!best || +d.dataset.f < +best.dataset.f) best = d; d.setAttribute('opacity', '.22'); } else d.setAttribute('opacity', '0'); }
+    if (best) best.setAttribute('opacity', '1');
+    if (L.bTxt) L.bTxt.textContent = bm >= 0 ? 'Nada bass: ' + nm(bm) + ' (fret ' + best.dataset.f + ')' : '—';
+  };
+  S.raf = requestAnimationFrame(loop);
+}
+
 function tick() {
   const S = cur; if (!S) return;
   const p = S.player; if (!p.ready()) return;
@@ -638,7 +696,7 @@ function openEditor(song, tab) {
   const body = h('div');
   const commit = () => { saveSongs(); if (cur && cur.song.id === song.id) { buildItems(); buildLyrics(); renderNow(true); } };
   const draw = () => {
-    const tabs = h('div', { class: 'tabs' }, [['chords', 'Chord'], ['lyrics', 'Lirik'], ['info', 'Info']].map(([k, l]) =>
+    const tabs = h('div', { class: 'tabs' }, [['chords', 'Chord'], ['chart', 'Chart'], ['lyrics', 'Lirik'], ['info', 'Info']].map(([k, l]) =>
       h('button', { class: 'pill sm ' + (tab === k ? 'on' : ''), onclick: () => { tab = k; draw(); } }, l)));
     let pane;
     if (tab === 'chords') {
@@ -661,6 +719,27 @@ function openEditor(song, tab) {
         h('div', { class: 'row' }, h('button', { class: 'pill sm pri', onclick: () => { closeSheet(); listenAndDetect(); } }, '🎧 Dengarkan lewat mikrofon')),
         song.src.type === 'file' ? h('div', { class: 'row' }, h('button', { class: 'pill sm', onclick: async () => { const b = await idbGet(song.id); if (!b) return toast('File audio tidak ditemukan'); closeSheet(); runDetect(song, b); } }, 'Deteksi ulang otomatis')) : null,
         h('div', { class: 'row' }, h('button', { class: 'pill sm danger', onclick: () => { if (confirm('Hapus semua chord lagu ini?')) { song.chords = []; commit(); draw(); } } }, 'Kosongkan chord')));
+    } else if (tab === 'chart') {
+      const ta = h('textarea', { id: 'e-chart', style: 'min-height:220px', placeholder: '[Verse]\nAm        F\nLangit malam menyapa pelan\nC         G\nKita berjalan tanpa arah', spellcheck: 'false', autocapitalize: 'off' });
+      ta.value = song.chartRaw || '';
+      ta.addEventListener('input', () => { song.chartRaw = ta.value; saveSongs(); });
+      const out = h('div', { class: 'mut small' });
+      const L = parseLyrics(song.lyricsRaw);
+      const run = () => {
+        if (!L.synced) { out.textContent = 'Butuh lirik tersinkron (LRC). Cari dulu di tab Lirik.'; return; }
+        if (!ta.value.trim()) { out.textContent = 'Tempel chart dulu.'; return; }
+        const off = song.lyricOffset || 0;
+        const r = ChartSync.align(ta.value, L.lines.map((l) => ({ t: l.t + off, text: l.text })));
+        if (!r.chords.length) { out.textContent = 'Tidak ada baris yang cocok dengan lirik. Pastikan chart dan lirik untuk lagu/versi yang sama.'; return; }
+        if (song.chords.length && !confirm('Ganti ' + song.chords.length + ' chord yang ada dengan hasil chart?')) return;
+        song.chords = r.chords; commit();
+        out.textContent = 'Terpasang ' + r.chords.length + ' chord. ' + r.matched + ' dari ' + r.total + ' baris lirik cocok dengan chart.' + (r.matched < r.total * 0.6 ? ' Banyak baris tidak cocok: cek versi lirik/chart, atau koreksi di tab Chord.' : '');
+        toast('Chart tersinkron: ' + r.chords.length + ' chord');
+      };
+      pane = h('div', {},
+        h('p', { class: 'mut small' }, 'Salin chart dari situs chord mana pun (format chord di atas lirik) lalu tempel. App mencocokkan tiap baris ke lirik tersinkron. Chorus yang hanya ditulis sekali dipakai untuk semua pengulangannya. Bagian instrumental tanpa lirik tidak bisa diberi waktu dan akan mengikuti baris berikutnya.'),
+        !L.synced ? h('div', { class: 'note' }, 'Lirik tersinkron belum ada. Buka tab Lirik dan cari dulu.') : null,
+        ta, h('div', { class: 'row' }, h('button', { class: 'pill pri', onclick: run }, 'Sinkronkan ke lirik')), out);
     } else if (tab === 'lyrics') {
       const ta = h('textarea', { id: 'e-lyr', placeholder: '[00:12.30] Baris pertama\n[00:16.80] Baris kedua', style: 'min-height:180px' });
       ta.value = song.lyricsRaw || '';

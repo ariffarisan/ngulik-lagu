@@ -5,6 +5,8 @@ Web app (PWA) untuk belajar lagu di iPad/iPhone: chord, tampilan piano / gitar /
 ## Cara pakai
 - **Link YouTube / YouTube Music**: video diputar lewat pemutar resmi (slowdown 0.25×–1×, loop A–B). Audionya tidak bisa dianalisis, jadi chord diisi dengan menandai saat lagu berjalan atau menempel `m:ss Chord`.
 - **Upload audio** (MP3/M4A/WAV milik sendiri): chord mayor/minor dideteksi otomatis di perangkat (tanpa server), lalu bisa dikoreksi.
+- **Chord chart (tanpa rekam)**: untuk lagu dari link, tempel chart "chord di atas lirik" di Edit → Chart. App menyinkronkannya otomatis ke waktu lirik LRCLIB.
+- **Nada real time**: untuk lagu yang dianalisis dari audio (file atau mikrofon), tuts piano dan fret bass menyala sesuai nada yang terdeteksi saat lagu berjalan.
 - **Lirik**: dicari otomatis dari [LRCLIB](https://lrclib.net), atau ditempel manual (format LRC untuk lirik berjalan).
 - Tombol **Piano / Gitar / Bass / Lirik** menyalakan atau mematikan tiap tampilan. **Mode pemula** menyederhanakan chord (mis. Am7 → Am).
 
@@ -12,6 +14,8 @@ Web app (PWA) untuk belajar lagu di iPad/iPhone: chord, tampilan piano / gitar /
 Buka alamat situs di Safari → Bagikan → **Add to Home Screen**.
 
 ## Batasan yang jujur
+- Analisis otomatis dari link YouTube tidak ada: audionya tidak boleh/bisa diunduh. Opsinya chart teks atau rekaman lewat mikrofon.
+- Nada real time: bass cukup akurat (satu nada per waktu); piano hanya perkiraan kasar (polifonik). Gitar tetap per chord.
 - Deteksi otomatis hanya mayor/minor; akurasi pada musik asli lebih rendah daripada tes sintetis. Anggap hasilnya draf.
 - Transpose hanya mengubah chord yang ditampilkan, bukan nada audionya.
 - Waktu lirik LRCLIB mengikuti rekaman studio; gunakan tombol Geser bila video berbeda.
