@@ -10,13 +10,16 @@ Web app (PWA) untuk belajar lagu di iPad/iPhone: chord, tampilan piano / gitar /
 - **Lirik**: dicari otomatis dari [LRCLIB](https://lrclib.net), atau ditempel manual (format LRC untuk lirik berjalan).
 - Tombol **Piano / Gitar / Bass / Lirik** menyalakan atau mematikan tiap tampilan. **Mode pemula** menyederhanakan chord (mis. Am7 → Am).
 
+- **Analisis Pro** (file audio & rekaman mikrofon): model Basic Pitch (Spotify, Apache-2.0) berjalan di perangkat, mengubah audio jadi nada, lalu chord dikenali dari nada itu, termasuk 7th/sus/dim/aug. Bisa memakan beberapa menit; tidak ada audio yang dikirim ke server. Bila model gagal dimuat, app memakai mode cepat (lebih kasar).
+- **Bentuk gitar**: dari chords-db (banyak posisi, nomor jari), lihat NOTICE.md.
+
 ## Pasang di iPhone/iPad
 Buka alamat situs di Safari → Bagikan → **Add to Home Screen**.
 
 ## Batasan yang jujur
 - Analisis otomatis dari link YouTube tidak ada: audionya tidak boleh/bisa diunduh. Opsinya chart teks atau rekaman lewat mikrofon.
 - Nada real time: bass cukup akurat (satu nada per waktu); piano hanya perkiraan kasar (polifonik). Gitar tetap per chord.
-- Deteksi otomatis hanya mayor/minor. Pada tolok ukur sintetis (gitar+bass+vokal+drum): ±95% benar untuk lagu diatonik, ±82% bila 1 dari 4 chord di luar tangga nada. Musik asli belum diukur dan kemungkinan lebih rendah. Chord bertanda `?` kurang diyakini; ketuk ✎ Ubah chord ini untuk memilih alternatif.
+- Akurasi Pro diukur hanya pada audio sintetis (gitar+bass+vokal+drum, 6 lagu): chord persis ±82% pada data uji yang tidak ikut disetel (cara lama ±71%); transisi singkat aug/dim baru separuh tertangkap. Musik asli belum diukur dan kemungkinan lebih rendah. Chord bertanda `?` kurang diyakini; ketuk ✎ Ubah chord ini untuk memilih alternatif.
 - Transpose hanya mengubah chord yang ditampilkan, bukan nada audionya.
 - Waktu lirik LRCLIB mengikuti rekaman studio; gunakan tombol Geser bila video berbeda.
 - Data (lagu, chord, file audio) tersimpan di browser perangkat itu saja.

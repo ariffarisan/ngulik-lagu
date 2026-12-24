@@ -25,7 +25,7 @@
   function analyze(notes, duration, opts) {
     opts = opts || {};
     const HOP = 0.1, W0 = 0.15, W1 = 0.35;
-    const sw = opts.switchPenalty != null ? opts.switchPenalty : 1.6;
+    const sw = opts.switchPenalty != null ? opts.switchPenalty : 6;
     const dia = opts.diatonic != null ? opts.diatonic : 0.06;
     const nG = Math.max(2, Math.ceil(duration / HOP));
     const pc = Array.from({ length: nG }, () => new Float64Array(12));
@@ -114,7 +114,7 @@
     const dur = (s) => (s.g1 - s.g0) * HOP;
     const merged = [];
     for (const s of segs) {
-      if (dur(s) < 0.3 && merged.length) { merged[merged.length - 1].g1 = s.g1; continue; }
+      if (dur(s) < (opts.minSeg || 0.3) && merged.length) { merged[merged.length - 1].g1 = s.g1; continue; }
       if (merged.length && merged[merged.length - 1].st === s.st) { merged[merged.length - 1].g1 = s.g1; continue; }
       merged.push(s);
     }
