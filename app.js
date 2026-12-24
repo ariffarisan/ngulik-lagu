@@ -31,7 +31,7 @@ const LS = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { toast('Penyimpanan penuh / diblokir'); } }
 };
 let songs = LS.get('ngulik.songs', []);
-let settings = Object.assign({ views: { piano: true, guitar: true, bass: false, lyrics: true }, beginner: true, liveNotes: true }, LS.get('ngulik.settings', {}));
+let settings = Object.assign({ views: { piano: true, guitar: true, bass: false, lyrics: true }, beginner: true, liveNotes: true, lead: 0.3 }, LS.get('ngulik.settings', {}));
 const saveSongs = () => LS.set('ngulik.songs', songs);
 const saveSettings = () => LS.set('ngulik.settings', settings);
 
@@ -324,7 +324,7 @@ const screen = $('#screen');
 
 function stopPlayer() {
   if (!cur) return;
-  clearInterval(cur.timer); cancelAnimationFrame(cur.raf);
+  cancelAnimationFrame(cur.raf); cancelAnimationFrame(cur.frameRaf);
   try { cur.player && cur.player.destroy(); } catch {}
   document.removeEventListener('keydown', cur.onKey);
   cur = null;
@@ -511,6 +511,14 @@ async function openSong(id, blob) {
   const viewSeg = h('div', { class: 'row' }, [['piano', 'Piano'], ['guitar', 'Gitar'], ['bass', 'Bass'], ['lyrics', 'Lirik']].map(([k, l]) =>
     h('button', { class: 'pill sm ' + (settings.views[k] ? 'on' : ''), onclick: (e) => { settings.views[k] = !settings.views[k]; saveSettings(); e.currentTarget.classList.toggle('on', settings.views[k]); renderNow(true); applyViews(); } }, l)));
   const liveBtn = song.notes ? h('button', { class: 'pill sm ' + (settings.liveNotes ? 'on' : ''), onclick: (e) => { settings.liveNotes = !settings.liveNotes; saveSettings(); e.currentTarget.classList.toggle('on', settings.liveNotes); renderNow(true); } }, 'Nada real time') : null;
+  const offLab = h('span', { style: 'min-width:54px;text-align:center;font-weight:700' });
+  const showOff = () => { const o = song.chordOffset || 0; offLab.textContent = (o > 0 ? '+' : '') + o.toFixed(1) + 's'; };
+  const setOff = (d) => { song.chordOffset = d === 0 ? 0 : Math.round(((song.chordOffset || 0) + d) * 10) / 10; saveSongs(); showOff(); S.idx = -2; renderNow(true); };
+  showOff();
+  const leadSeg = h('div', { class: 'seg' }, [0, 0.3, 0.6].map((v) => h('button', { 'data-l': v, class: (settings.lead || 0) === v ? 'on' : '', onclick: (e) => { settings.lead = v; saveSettings(); leadSeg.querySelectorAll('button').forEach((b) => b.classList.toggle('on', +b.dataset.l === v)); S.idx = -2; renderNow(true); } }, v === 0 ? 'Pas' : v + 's')));
+  const syncRow = h('div', { class: 'row' }, h('span', { class: 'lab' }, 'Chord telat/cepat?'),
+    h('div', { class: 'seg' }, h('button', { onclick: () => setOff(-0.2) }, '−0.2'), h('button', { onclick: () => setOff(0) }, offLab), h('button', { onclick: () => setOff(0.2) }, '+0.2')),
+    h('span', { class: 'lab', style: 'margin-left:6px' }, 'Tampil lebih awal'), leadSeg);
   const begin = h('button', { class: 'pill sm ' + (settings.beginner ? 'on' : ''), onclick: (e) => { settings.beginner = !settings.beginner; saveSettings(); e.currentTarget.classList.toggle('on', settings.beginner); buildItems(); buildLyrics(); renderNow(true); } }, 'Mode pemula');
 
   S.el = {
@@ -528,12 +536,14 @@ async function openSong(id, blob) {
       h('button', { class: 'pill sm', onclick: () => { S.loop.b = S.player.time(); if (S.loop.a == null) S.loop.a = 0; S.loop.on = S.loop.b > S.loop.a; renderLoop(); } }, 'B'),
       h('button', { class: 'pill sm', onclick: loopChord }, '🔁 chord ini'),
       h('button', { class: 'pill sm', onclick: () => { S.loop = { a: null, b: null, on: false }; renderLoop(); } }, '✕'), loopInfo),
+    syncRow,
     h('div', { class: 'row' }, viewSeg, begin, liveBtn, h('span', { class: 'grow' }), h('button', { class: 'pill sm', onclick: () => openEditor(song) }, '✎ Edit chord & lirik')),
     S.el.now, S.el.strip, S.el.panels, S.el.lyr));
 
   S.onKey = (e) => { if (e.code === 'Space' && !/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) { e.preventDefault(); togglePlay(); } };
   document.addEventListener('keydown', S.onKey);
-  S.timer = setInterval(tick, 100);
+  const frame = () => { if (cur !== S) return; S.frameRaf = requestAnimationFrame(frame); tick(); };
+  S.frameRaf = requestAnimationFrame(frame);
   if (song.notes) { S.notes = song.notes; S.pf = song.notes.pf.split(';').map((x) => (x ? x.split(',').map(Number) : [])); S.bassEv = song.notes.bass; startLive(); }
   buildItems(); buildLyrics(); renderNow(true); applyViews(); renderLoop(); updateTr();
   if (!song.chords.length) S.el.now.replaceChildren(h('div', { class: 'meta' }, h('b', {}, 'Belum ada chord. '), h('span', { class: 'mut' }, 'Tempel chart dari situs chord (otomatis disinkron ke lirik), atau biarkan app mendengarkan lagunya.'), h('div', { class: 'row' }, h('button', { class: 'pill pri', onclick: () => openEditor(song, 'chart') }, '📋 Tempel chord chart'), h('button', { class: 'pill', onclick: listenAndDetect }, '🎧 Dengarkan (mic)'))));
@@ -572,6 +582,23 @@ function buildItems() {
   strip.hidden = !S.items.length;
 }
 
+/* Jam mulus: pemutar (terutama YouTube di iOS) hanya memberi waktu secara kasar,
+   jadi waktu diinterpolasi dengan jam lokal dan dikoreksi pelan-pelan. */
+function clock(S) {
+  const p = S.player, raw = p.time(), pn = performance.now();
+  let c = S.clk; if (!c) c = S.clk = { t: raw, at: pn, raw };
+  if (!p.playing()) { c.t = raw; c.at = pn; c.raw = raw; return raw; }
+  const est = c.t + (pn - c.at) / 1000 * (S.rate || 1);
+  if (raw !== c.raw) {
+    const err = raw - est; c.raw = raw;
+    c.t = Math.abs(err) > 0.35 ? raw : est + err * 0.3; c.at = pn;
+    return c.t;
+  }
+  return est;
+}
+// waktu yang dipakai untuk memilih chord: maju sedikit (lead) supaya chord tampil SEBELUM dimainkan
+const effT = (S, t) => t + (settings.lead || 0) - (S.song.chordOffset || 0);
+
 function idxAt(t) {
   const it = cur.items; let lo = 0, hi = it.length - 1, r = -1;
   while (lo <= hi) { const m = (lo + hi) >> 1; if (it[m].t <= t + 0.05) { r = m; lo = m + 1; } else hi = m - 1; }
@@ -580,17 +607,21 @@ function idxAt(t) {
 
 function renderNow(force) {
   const S = cur; if (!S.items.length) { S.el.panels.replaceChildren(); return; }
-  const i = Math.max(0, idxAt(S.player.time()));
+  const i = Math.max(0, idxAt(effT(S, clock(S))));
   const it = S.items[i], nx = S.items[i + 1];
   const notes = T.pcs(it.c).map((p) => T.MAJN[p]).join(' – ');
   S.el.now.replaceChildren(
     h('div', { class: 'cur', style: 'color:' + ROOT }, it.name),
     h('div', { class: 'meta' },
       h('div', { class: 'notes' }, 'Nada: ' + notes + (it.c.bass != null && it.c.bass !== it.c.root ? ' · bass ' + T.MAJN[it.c.bass] : '')),
-      h('div', { class: 'next' }, nx ? 'Berikutnya: ' + nx.name + ' (' + fmtT(nx.t) + ')' : 'Chord terakhir'),
+      h('div', { class: 'next' }, nx ? [h('span', {}, 'Berikutnya: '), h('b', { style: 'color:var(--tx);font-size:1.2em' }, nx.name), h('span', { class: 'cdt' }, '')] : 'Chord terakhir'),
+      h('div', { class: 'cd' }, h('i')),
       settings.beginner && it.orig && T.name(T.shift(T.parse(it.orig), S.song.transpose)) !== it.name ? h('div', { class: 'mut small' }, 'Asli: ' + T.name(T.shift(T.parse(it.orig), S.song.transpose))) : null));
+  S.cd = { bar: S.el.now.querySelector('.cd i'), txt: S.el.now.querySelector('.cdt'), a: it.t, b: nx ? nx.t : null, last: '' };
   const P = S.el.panels, v = settings.views, parts = [];
   const live = !!(S.notes && settings.liveNotes);
+  if (live && S.live && !force && S.liveBuilt === [v.piano, v.bass].join()) { [...S.el.strip.children].forEach((c, k) => c.classList.toggle('on', k === i)); scrollStrip(S, i, false); S.idx = i; return; }
+  S.liveBuilt = [v.piano, v.bass].join();
   S.live = null; let pTxt = null, bTxt = null;
   if (v.piano && live) { pTxt = h('div', { class: 'hint' }, 'Menunggu lagu diputar…'); parts.push(h('div', { class: 'panel' }, h('h3', {}, 'Piano / Keyboard', h('span', { class: 'tag' }, 'real time · perkiraan')), h('div', { html: pianoLiveSVG() }), pTxt)); }
   else if (v.piano) parts.push(h('div', { class: 'panel' }, h('h3', {}, 'Piano / Keyboard', h('span', { class: 'mut', style: 'text-transform:none;letter-spacing:0' }, 'kuning = root')), h('div', { html: pianoSVG(it.c) }), h('div', { class: 'hint' }, 'Tangan kanan: ' + notes + ' · kiri: ' + T.MAJN[it.c.bass != null ? it.c.bass : it.c.root])));
@@ -600,9 +631,13 @@ function renderNow(force) {
   P.replaceChildren(...parts);
   if (live) S.live = { keys: new Map([...P.querySelectorAll('svg[aria-label="Piano real time"] rect[data-m]')].map((e) => [+e.dataset.m, e])), dots: [...P.querySelectorAll('svg[aria-label="Bass real time"] circle')], pTxt, bTxt, last: '' };
   [...S.el.strip.children].forEach((c, k) => c.classList.toggle('on', k === i));
+  scrollStrip(S, i, force);
+  S.idx = i;
+}
+
+function scrollStrip(S, i, force) {
   const ch = S.el.strip.children[i];
   if (ch) S.el.strip.scrollTo({ left: ch.offsetLeft - S.el.strip.clientWidth / 2 + ch.clientWidth / 2, behavior: force ? 'auto' : 'smooth' });
-  S.idx = i;
 }
 
 function buildLyrics() {
@@ -647,7 +682,7 @@ function startLive() {
     if (cur !== S) return;
     S.raf = requestAnimationFrame(loop);
     const L = S.live; if (!L) return;
-    const t = S.player.time();
+    const t = clock(S);
     const f = Math.max(0, Math.round((t - NS.win) / NS.hop));
     const pn = S.pf[f] || [];
     // bass: event terakhir yang mulai <= t
@@ -671,13 +706,26 @@ function startLive() {
 function tick() {
   const S = cur; if (!S) return;
   const p = S.player; if (!p.ready()) return;
-  const t = p.time(), d = p.duration();
-  S.el.playBtn.textContent = p.playing() ? '⏸' : '▶';
-  if (!S.dragging && d) { S.el.seek.value = Math.round(t / d * 1000); S.el.timeL.textContent = fmtT(t) + ' / ' + fmtT(d); }
-  if (S.loop.on && S.loop.b != null && t >= S.loop.b) { p.seek(S.loop.a); return; }
-  if (S.rate !== 1 && p.rate && S.player.playing() && !S._rated) { try { p.rate(S.rate); } catch {} S._rated = true; }
-  const i = idxAt(t);
+  const t = clock(S), now = performance.now();
+  if (!S._ui || now - S._ui > 180) { // elemen yang tak perlu 60 fps
+    S._ui = now;
+    const d = p.duration();
+    S.el.playBtn.textContent = p.playing() ? '⏸' : '▶';
+    if (!S.dragging && d) { S.el.seek.value = Math.round(t / d * 1000); S.el.timeL.textContent = fmtT(t) + ' / ' + fmtT(d); }
+    if (S.rate !== 1 && p.rate && p.playing() && !S._rated) { try { p.rate(S.rate); } catch {} S._rated = true; }
+  }
+  if (S.loop.on && S.loop.b != null && t >= S.loop.b) { p.seek(S.loop.a); S.clk = null; return; }
+  const te = effT(S, t), i = idxAt(te);
   if (S.items.length && i !== S.idx && !(i < 0 && S.idx === 0)) renderNow(false);
+  const cd = S.cd;
+  if (cd && cd.bar) {
+    if (cd.b != null) {
+      const fr = Math.max(0, Math.min(1, (te - cd.a) / Math.max(0.05, cd.b - cd.a)));
+      cd.bar.style.width = (fr * 100).toFixed(1) + '%';
+      const left = Math.max(0, cd.b - te), txt = left < 10 ? ' · ' + left.toFixed(1) + 's' : '';
+      if (txt !== cd.last && cd.txt) { cd.last = txt; cd.txt.textContent = txt; }
+    } else cd.bar.style.width = '100%';
+  }
   if (S.lyr.length) {
     let li = -1; for (let k = 0; k < S.lyr.length; k++) { if (S.lyr[k].t <= t + 0.1) li = k; else break; }
     if (li !== S.lyrIdx) {
@@ -686,7 +734,11 @@ function tick() {
       const e = li >= 0 && S.lyr[li].el;
       if (e && S.lyrBody) S.lyrBody.scrollTo({ top: e.offsetTop - S.lyrBody.clientHeight / 3, behavior: 'smooth' });
     }
-    S.lyr.forEach((l) => l.el.querySelectorAll('.ch').forEach((c) => c.classList.toggle('hot', S.idx >= 0 && S.items[S.idx] && +c.dataset.t === S.items[S.idx].t)));
+    if (S.hotIdx !== S.idx) {
+      S.hotIdx = S.idx;
+      const cur0 = S.items[S.idx];
+      S.lyr.forEach((l) => l.el.querySelectorAll('.ch').forEach((c) => c.classList.toggle('hot', !!cur0 && +c.dataset.t === cur0.t)));
+    }
   }
 }
 
