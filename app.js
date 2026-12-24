@@ -218,7 +218,50 @@ async function listenAndDetect() {
 /* ---------- Diagram SVG ---------- */
 const ROOT = '#ffb020', TONE = '#2ed3b7', INK = '#e8eaf0', DIM = '#3a4150';
 
-function guitarSVG(c) {
+/* Bentuk gitar dari @tombatossals/chords-db (banyak posisi, nomor jari, barre). Cadangan: bentuk buatan sendiri. */
+let GDB = null;
+fetch('data/guitar.json').then((r) => r.json()).then((j) => { GDB = j; if (cur) renderNow(true); }).catch(() => {});
+const DBKEY = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+const DBSUF = { '': 'major', m: 'minor', '7': '7', m7: 'm7', maj7: 'maj7', sus4: 'sus4', sus2: 'sus2', dim: 'dim', dim7: 'dim7', aug: 'aug', '5': null,
+  '6': '6', m6: 'm6', add9: 'add9', '9': '9', m9: 'm9', maj9: 'maj9', '7sus4': '7sus4', m7b5: 'm7b5', madd9: 'madd9' };
+function dbPositions(c) {
+  if (!GDB) return null;
+  const ent = GDB.chords[DBKEY[c.root]]; if (!ent) return null;
+  let simplified = false, q = c.q, suf = DBSUF[q];
+  if (c.bass != null && c.bass !== c.root && (q === '' || q === 'm')) {
+    for (const n of [T.SH[c.bass], T.MAJN[c.bass]]) { const e = ent.find((x) => x.suffix === (q === 'm' ? 'm/' : '/') + n); if (e) return { pos: e.positions, simplified: false }; }
+  }
+  if (suf === undefined || suf === null || !ent.find((x) => x.suffix === suf)) { q = T.triadQ(q); suf = DBSUF[q]; simplified = true; }
+  const e = ent.find((x) => x.suffix === suf);
+  return e ? { pos: e.positions, simplified } : null;
+}
+
+function guitarSVG(c, posIdx) {
+  const db = dbPositions(c);
+  if (!db) return guitarSVGfallback(c);
+  const n = db.pos.length, idx = ((posIdx || 0) % n + n) % n, p = db.pos[idx];
+  const base = p.baseFret || 1, X = (i) => 24 + i * 22, Y = (r) => 38 + (r - 1) * 26;
+  const openMidi = [40, 45, 50, 55, 59, 64];
+  let s = `<svg viewBox="0 0 170 190" role="img" aria-label="Chord gitar ${esc(T.name(c))}">`;
+  for (let f = 0; f <= 5; f++) s += `<line x1="${X(0)}" x2="${X(5)}" y1="${38 + f * 26}" y2="${38 + f * 26}" stroke="${DIM}" stroke-width="${f === 0 && base === 1 ? 5 : 1.5}"/>`;
+  for (let i = 0; i < 6; i++) s += `<line x1="${X(i)}" x2="${X(i)}" y1="38" y2="168" stroke="${DIM}" stroke-width="1.5"/>`;
+  if (base > 1) s += `<text x="${X(5) + 12}" y="${38 + 18}" fill="${INK}" font-size="14">${base}fr</text>`;
+  (p.barres || []).forEach((b) => {
+    const idxs = p.frets.map((f, i) => (f === b ? i : -1)).filter((i) => i >= 0); if (idxs.length < 2) return;
+    const a = Math.min(...idxs), z = Math.max(...idxs), y = Y(b) + 13;
+    s += `<rect x="${X(a) - 8}" y="${y - 9}" width="${X(z) - X(a) + 16}" height="18" rx="9" fill="${INK}"/>`;
+  });
+  p.frets.forEach((f, i) => {
+    if (f < 0) { s += `<text x="${X(i)}" y="28" fill="${INK}" font-size="16" text-anchor="middle">×</text>`; return; }
+    const isRoot = (openMidi[i] + f + (f > 0 ? base - 1 : 0)) % 12 === c.root;
+    if (f === 0) { s += `<circle cx="${X(i)}" cy="22" r="6" fill="none" stroke="${isRoot ? ROOT : INK}" stroke-width="2"/>`; return; }
+    s += `<circle cx="${X(i)}" cy="${Y(f) + 13}" r="9.5" fill="${isRoot ? ROOT : INK}"/>`;
+    const fg = p.fingers && p.fingers[i]; if (fg) s += `<text x="${X(i)}" y="${Y(f) + 18}" font-size="12" font-weight="800" text-anchor="middle" fill="#10141c">${fg}</text>`;
+  });
+  return { svg: s + '</svg>', simplified: db.simplified, n, idx };
+}
+
+function guitarSVGfallback(c) {
   const g = T.guitar(c);
   const pos = g.frets.filter((f) => f > 0);
   const maxF = pos.length ? Math.max(...pos) : 0;
@@ -242,7 +285,7 @@ function guitarSVG(c) {
     s += `<circle cx="${X(i)}" cy="${Y(f) + 13}" r="9.5" fill="${isRoot ? ROOT : INK}"/>`;
   });
   s += '</svg>';
-  return { svg: s, simplified: g.simplified };
+  return { svg: s, simplified: g.simplified, n: 1, idx: 0 };
 }
 
 function pianoSVG(c) {
@@ -626,7 +669,8 @@ function renderNow(force) {
   S.live = null; let pTxt = null, bTxt = null;
   if (v.piano && live) { pTxt = h('div', { class: 'hint' }, 'Menunggu lagu diputar…'); parts.push(h('div', { class: 'panel' }, h('h3', {}, 'Piano / Keyboard', h('span', { class: 'tag' }, 'real time · perkiraan')), h('div', { html: pianoLiveSVG() }), pTxt)); }
   else if (v.piano) parts.push(h('div', { class: 'panel' }, h('h3', {}, 'Piano / Keyboard', h('span', { class: 'mut', style: 'text-transform:none;letter-spacing:0' }, 'kuning = root')), h('div', { html: pianoSVG(it.c) }), h('div', { class: 'hint' }, 'Tangan kanan: ' + notes + ' · kiri: ' + T.MAJN[it.c.bass != null ? it.c.bass : it.c.root])));
-  if (v.guitar) { const g = guitarSVG(it.c); parts.push(h('div', { class: 'panel' }, h('h3', {}, 'Gitar', g.simplified ? h('span', { class: 'tag' }, 'disederhanakan') : null), h('div', { html: g.svg, style: 'max-width:230px;margin:0 auto' }), h('div', { class: 'hint' }, 'Senar kiri→kanan: E A D G B e · kuning = root'))); }
+  if (v.guitar) { S.gpos = S.gpos || {}; const gk = T.name(it.c), g = guitarSVG(it.c, S.gpos[gk] || 0); const go = (d) => { S.gpos[gk] = (g.idx + d + g.n) % g.n; S.live ? (S.liveBuilt = '') : 0; renderNow(true); };
+    parts.push(h('div', { class: 'panel' }, h('h3', {}, 'Gitar', g.simplified ? h('span', { class: 'tag' }, 'disederhanakan') : null), h('div', { html: g.svg, style: 'max-width:230px;margin:0 auto' }), g.n > 1 ? h('div', { class: 'row', style: 'justify-content:center;margin:2px 0' }, h('button', { class: 'pill sm', onclick: () => go(-1) }, '‹'), h('span', { class: 'mut small' }, 'Posisi ' + (g.idx + 1) + '/' + g.n), h('button', { class: 'pill sm', onclick: () => go(1) }, '›')) : null, h('div', { class: 'hint' }, 'Senar kiri→kanan: E A D G B e · angka = jari · kuning = root'))); }
   if (v.bass && live) { bTxt = h('div', { class: 'hint' }, 'Menunggu lagu diputar…'); parts.push(h('div', { class: 'panel' }, h('h3', {}, 'Bass', h('span', { class: 'tag' }, 'real time')), h('div', { html: bassLiveSVG() }), bTxt)); }
   else if (v.bass) { const b = bassPlan(it.c); const sn = ['E', 'A', 'D', 'G'][b.si]; parts.push(h('div', { class: 'panel' }, h('h3', {}, 'Bass'), h('div', { html: bassSVG(it.c) }), h('div', { class: 'hint' }, 'Root ' + T.MAJN[b.rootPc] + ' (senar ' + sn + ' fret ' + b.f + ') · pola dasar R – 5 – 8 – 5'))); }
   P.replaceChildren(...parts);
