@@ -16,7 +16,7 @@ Buka alamat situs di Safari → Bagikan → **Add to Home Screen**.
 ## Batasan yang jujur
 - Analisis otomatis dari link YouTube tidak ada: audionya tidak boleh/bisa diunduh. Opsinya chart teks atau rekaman lewat mikrofon.
 - Nada real time: bass cukup akurat (satu nada per waktu); piano hanya perkiraan kasar (polifonik). Gitar tetap per chord.
-- Deteksi otomatis hanya mayor/minor; akurasi pada musik asli lebih rendah daripada tes sintetis. Anggap hasilnya draf.
+- Deteksi otomatis hanya mayor/minor. Pada tolok ukur sintetis (gitar+bass+vokal+drum): ±95% benar untuk lagu diatonik, ±82% bila 1 dari 4 chord di luar tangga nada. Musik asli belum diukur dan kemungkinan lebih rendah. Chord bertanda `?` kurang diyakini; ketuk ✎ Ubah chord ini untuk memilih alternatif.
 - Transpose hanya mengubah chord yang ditampilkan, bukan nada audionya.
 - Waktu lirik LRCLIB mengikuti rekaman studio; gunakan tombol Geser bila video berbeda.
 - Data (lagu, chord, file audio) tersimpan di browser perangkat itu saja.

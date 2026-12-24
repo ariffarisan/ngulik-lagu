@@ -57,41 +57,90 @@
     return { name: NAMES[best.pc] + (best.minor ? 'm' : ''), pc: best.pc, minor: best.minor };
   }
 
-  /* samples: Float32Array mono, sr: ~11025. Hasil: {chords:[{t,name}], key, confidence, duration} */
+  const MAJSC = [0, 2, 4, 5, 7, 9, 11];
+  function median(a) { const b = Array.prototype.slice.call(a).sort((x, y) => x - y); return b[b.length >> 1]; }
+
+  /* samples: Float32Array mono, sr: ~11025.
+     Hasil: {chords:[{t,name,c(keyakinan 0..1),alt:[nama...]}], key, confidence, duration} */
   function analyze(x, sr, onProgress, opts) {
     opts = opts || {};
     const switchPenalty = opts.switchPenalty != null ? opts.switchPenalty : 2.2;
+    const dia = opts.diatonic != null ? opts.diatonic : 0.07;
     const frames = Math.max(0, Math.floor((x.length - N) / HOP) + 1);
     const duration = x.length / sr;
     if (frames < 3) return { chords: [], key: null, confidence: 0, duration };
     const win = new Float64Array(N);
     for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (N - 1));
     const re = new Float64Array(N), im = new Float64Array(N), mag = new Float64Array(N / 2);
-    const kLo = Math.ceil(65 * N / sr), kHi = Math.min(N / 2 - 1, Math.floor(2000 * N / sr));
-    const bLo = Math.ceil(50 * N / sr), bHi = Math.floor(220 * N / sr);
-    const pcOf = (k) => { const m = Math.round(69 + 12 * Math.log2((k * sr / N) / 440)); return ((m % 12) + 12) % 12; };
-    const pcTab = new Int8Array(N / 2); for (let k = 1; k < N / 2; k++) pcTab[k] = pcOf(k);
+    const fr = (m) => 440 * Math.pow(2, (m - 69) / 12);
+    const LO = 28, HI = 92; // E1..G#6
 
-    const chroma = [], bass = [], energy = new Float64Array(frames);
-    const sum = new Float64Array(12);
+    // ---- 1) spektrum semua frame + estimasi tuning dari puncak ----
+    const spec = [], energy = new Float64Array(frames);
+    let tv = [0, 0];
     for (let f = 0; f < frames; f++) {
       const off = f * HOP; let e = 0;
       for (let i = 0; i < N; i++) { const v = x[off + i]; re[i] = v * win[i]; im[i] = 0; e += v * v; }
       energy[f] = Math.sqrt(e / N);
       fft(re, im);
-      let mx = 1e-12;
-      for (let k = 1; k < N / 2; k++) { mag[k] = Math.hypot(re[k], im[k]); if (mag[k] > mx && k >= bLo && k <= kHi) mx = mag[k]; }
-      const c = new Float64Array(12), b = new Float64Array(12);
-      for (let k = kLo; k <= kHi; k++) c[pcTab[k]] += Math.log1p(20 * mag[k] / mx);
-      for (let k = bLo; k <= bHi; k++) b[pcTab[k]] += mag[k] / mx;
-      let n2 = 0, bm = 1e-12;
-      for (let i = 0; i < 12; i++) { n2 += c[i] * c[i]; if (b[i] > bm) bm = b[i]; }
-      n2 = Math.sqrt(n2) || 1;
+      const m = new Float32Array(N / 2);
+      for (let k = 1; k < N / 2; k++) m[k] = Math.hypot(re[k], im[k]);
+      spec.push(m);
+      if (f % 3 === 0) {
+        let mx = 1e-12; for (let k = 1; k < N / 2; k++) if (m[k] > mx) mx = m[k];
+        const kA = Math.ceil(100 * N / sr), kB = Math.floor(1500 * N / sr);
+        for (let k = kA; k < kB; k++) if (m[k] > 0.15 * mx && m[k] >= m[k - 1] && m[k] > m[k + 1]) {
+          const a = m[k - 1], b = m[k], c = m[k + 1], den = a - 2 * b + c, d = den ? 0.5 * (a - c) / den : 0;
+          const mf = 69 + 12 * Math.log2(((k + d) * sr / N) / 440), dev = mf - Math.round(mf);
+          tv[0] += b * Math.cos(2 * Math.PI * dev); tv[1] += b * Math.sin(2 * Math.PI * dev);
+        }
+      }
+      if (onProgress && f % 40 === 0) onProgress(0.5 * f / frames);
+    }
+    const tau = Math.atan2(tv[1], tv[0]) / (2 * Math.PI); // dalam semitone, -0.5..0.5
+
+    // ---- 2) salience tiap nada (jumlah harmonik terbobot) ----
+    const bLo = [], bHi = [];
+    for (let h = 1; h <= 4; h++) { bLo[h] = []; bHi[h] = []; }
+    for (let m = LO; m <= HI; m++) for (let h = 1; h <= 4; h++) {
+      bLo[h][m] = Math.max(1, Math.floor(fr(m + tau - 0.45) * h * N / sr));
+      bHi[h][m] = Math.min(N / 2 - 1, Math.ceil(fr(m + tau + 0.45) * h * N / sr));
+    }
+    const HW = [0, 1, 0.6, 0.4, 0.25];
+    let sal = spec.map((m) => {
+      const o = new Float32Array(HI + 1); let mx = 1e-12;
+      for (let n = LO; n <= HI; n++) {
+        let v = 0;
+        for (let h = 1; h <= 4; h++) {
+          if (fr(n) * h > sr / 2 * 0.9) break;
+          let b = 0; for (let k = bLo[h][n]; k <= bHi[h][n]; k++) if (m[k] > b) b = m[k];
+          v += HW[h] * b;
+        }
+        o[n] = v; if (v > mx) mx = v;
+      }
+      for (let n = LO; n <= HI; n++) o[n] = Math.log1p(20 * o[n] / mx);
+      return o;
+    });
+    // ---- 3) tekan perkusi: median waktu (lebar 5) per nada ----
+    const med = new Array(frames);
+    for (let f = 0; f < frames; f++) {
+      const o = new Float32Array(HI + 1), w = [];
+      for (let d = -2; d <= 2; d++) w.push(sal[Math.min(frames - 1, Math.max(0, f + d))]);
+      for (let n = LO; n <= HI; n++) { const v = [w[0][n], w[1][n], w[2][n], w[3][n], w[4][n]].sort((a, b) => a - b); o[n] = v[2]; }
+      med[f] = o;
+    }
+    sal = null;
+    // ---- 4) chroma (nada tengah) + chroma bass ----
+    const chroma = [], bass = [], sum = new Float64Array(12);
+    for (let f = 0; f < frames; f++) {
+      const c = new Float64Array(12), b = new Float64Array(12), o = med[f];
+      for (let n = 40; n <= 84; n++) c[n % 12] += o[n] * (n < 48 ? 0.6 : 1);
+      let bm = 1e-12;
+      for (let n = LO; n <= 55; n++) { b[n % 12] += o[n]; if (b[n % 12] > bm) bm = b[n % 12]; }
+      let n2 = 0; for (let i = 0; i < 12; i++) n2 += c[i] * c[i]; n2 = Math.sqrt(n2) || 1;
       for (let i = 0; i < 12; i++) { c[i] /= n2; b[i] /= bm; sum[i] += c[i]; }
       chroma.push(c); bass.push(b);
-      if (onProgress && f % 40 === 0) onProgress(0.9 * f / frames);
     }
-    // smoothing chroma (±1 frame)
     const sm = chroma.map((c, f) => {
       const o = new Float64Array(12), p = chroma[Math.max(0, f - 1)], n = chroma[Math.min(frames - 1, f + 1)];
       for (let i = 0; i < 12; i++) o[i] = 0.25 * p[i] + 0.5 * c[i] + 0.25 * n[i];
@@ -100,53 +149,80 @@
     const sorted = Array.from(energy).sort((a, b) => a - b);
     const silence = sorted[Math.floor(frames * 0.5)] * 0.08;
 
-    // emisi + Viterbi
-    const K = 8;
-    let prev = new Float64Array(24), cur = new Float64Array(24);
-    const back = new Uint8Array(frames * 24);
-    let confSum = 0;
+    // ---- 5) skor dasar tiap frame ----
+    const K = 8, base = [];
     for (let f = 0; f < frames; f++) {
-      const c = sm[f], b = bass[f];
-      let bestPrev = 0; for (let s = 1; s < 24; s++) if (prev[s] > prev[bestPrev]) bestPrev = s;
-      for (let s = 0; s < 24; s++) {
-        let sc = 0; const t = TPL[s];
-        for (let i = 0; i < 12; i++) sc += c[i] * t[i];
-        sc += 0.3 * b[s % 12];
-        const stay = prev[s], sw = prev[bestPrev] - switchPenalty;
-        if (f === 0 || stay >= sw) { cur[s] = stay + K * sc; back[f * 24 + s] = s; }
-        else { cur[s] = sw + K * sc; back[f * 24 + s] = bestPrev; }
+      const c = sm[f], bs = bass[f], e = new Float64Array(24);
+      for (let st = 0; st < 24; st++) { let sc = 0; const t = TPL[st]; for (let i = 0; i < 12; i++) sc += c[i] * t[i]; e[st] = sc + 0.3 * bs[st % 12]; }
+      base.push(e);
+    }
+    const viterbi = (bonus) => {
+      let prev = new Float64Array(24), cur = new Float64Array(24);
+      const back = new Uint8Array(frames * 24);
+      for (let f = 0; f < frames; f++) {
+        const e = base[f];
+        let bp = 0; for (let st = 1; st < 24; st++) if (prev[st] > prev[bp]) bp = st;
+        for (let st = 0; st < 24; st++) {
+          const sc = e[st] + (bonus ? bonus[st] : 0), stay = prev[st], sw = prev[bp] - switchPenalty;
+          if (f === 0 || stay >= sw) { cur[st] = stay + K * sc; back[f * 24 + st] = st; }
+          else { cur[st] = sw + K * sc; back[f * 24 + st] = bp; }
+        }
+        const t = prev; prev = cur; cur = t;
       }
-      const t = prev; prev = cur; cur = t;
+      let st = 0; for (let i = 1; i < 24; i++) if (prev[i] > prev[st]) st = i;
+      const path = new Uint8Array(frames);
+      for (let f = frames - 1; f >= 0; f--) { path[f] = st; st = back[f * 24 + st]; }
+      return path;
+    };
+    // ---- 6) pass 1 tanpa prior -> pilih tangga nada paling cocok -> pass 2 dengan prior ----
+    if (onProgress) onProgress(0.6);
+    const p1 = viterbi(null);
+    const cnt = new Float64Array(24); for (let f = 0; f < frames; f++) if (energy[f] >= silence) cnt[p1[f]]++;
+    const diaSet = (tn) => { const set = new Set(); MAJSC.forEach((d, deg) => { const r = (tn + d) % 12; const mn = deg === 1 || deg === 2 || deg === 5; if (deg !== 6) set.add((mn ? 12 : 0) + r); }); return set; };
+    let bestT = 0, bestS = -1, kr = estimateKey(sum);
+    for (let tn = 0; tn < 12; tn++) {
+      const set = diaSet(tn); let sc = 0; for (const q of set) sc += cnt[q];
+      const kk = kr && ((kr.minor ? (kr.pc + 3) % 12 : kr.pc) === tn) ? 0.5 : 0; // pemutus seri
+      if (sc + kk > bestS) { bestS = sc + kk; bestT = tn; }
     }
-    let s = 0; for (let i = 1; i < 24; i++) if (prev[i] > prev[s]) s = i;
-    const path = new Uint8Array(frames);
-    for (let f = frames - 1; f >= 0; f--) { path[f] = s; s = back[f * 24 + s]; }
-    for (let f = 0; f < frames; f++) {
-      let sc = 0; const t = TPL[path[f]];
-      for (let i = 0; i < 12; i++) sc += sm[f][i] * t[i];
-      confSum += sc;
-    }
-    // segmentasi
-    const chords = [];
+    const tonic = bestT, minorRoot = (tonic + 9) % 12;
+    const lastSt = (() => { for (let f = frames - 1; f >= 0; f--) if (energy[f] >= silence) return p1[f]; return 0; })();
+    const isMinorKey = cnt[12 + minorRoot] * 1.0 + (lastSt === 12 + minorRoot ? cnt[12 + minorRoot] * 0.3 : 0) > cnt[tonic] + (lastSt === tonic ? cnt[tonic] * 0.3 : 0);
+    const key = isMinorKey ? { name: NAMES[minorRoot] + 'm', pc: minorRoot, minor: true } : { name: NAMES[tonic], pc: tonic, minor: false };
+    const bonus = new Float64Array(24);
+    for (const q of diaSet(tonic)) bonus[q] = dia;
+    if (key.minor) bonus[(key.pc + 7) % 12] = dia * 0.7; // V mayor pada kunci minor (harmonik)
+    const path = viterbi(bonus);
+    let confSum = 0; for (let f = 0; f < frames; f++) confSum += base[f][path[f]];
+    const em = base;
+    // ---- 7) segmentasi + keyakinan + alternatif ----
     const tAt = (f) => Math.max(0, (f * HOP + N / 2 - HOP / 2) / sr);
-    let last = -1;
+    const segs = []; let last = -1;
     for (let f = 0; f < frames; f++) {
       if (energy[f] < silence && last >= 0) continue;
-      if (path[f] !== last) { chords.push({ t: f === 0 ? 0 : +tAt(f).toFixed(2), name: stateName(path[f]) }); last = path[f]; }
+      if (path[f] !== last) { segs.push({ f0: f, st: path[f] }); last = path[f]; }
     }
-    // buang segmen pendek (<0.5 dtk) dengan menggabungkan ke sebelumnya
+    segs.forEach((g, i) => { g.f1 = i + 1 < segs.length ? segs[i + 1].f0 : frames; });
     const out = [];
-    for (let i = 0; i < chords.length; i++) {
-      const nextT = i + 1 < chords.length ? chords[i + 1].t : duration;
-      if (out.length && nextT - chords[i].t < 0.5) continue;
-      if (out.length && out[out.length - 1].name === chords[i].name) continue;
-      out.push(chords[i]);
+    for (const g of segs) {
+      const t0 = g.f0 === 0 ? 0 : tAt(g.f0), t1 = g.f1 >= frames ? duration : tAt(g.f1);
+      if (out.length && t1 - t0 < 0.5) continue;
+      if (out.length && out[out.length - 1].st === g.st) continue;
+      // rata-rata skor segmen
+      const avg = new Float64Array(24);
+      for (let f = g.f0; f < g.f1; f++) for (let q = 0; q < 24; q++) avg[q] += em[f][q];
+      const n = g.f1 - g.f0; for (let q = 0; q < 24; q++) avg[q] /= n;
+      const order = Array.from({ length: 24 }, (_, q) => q).sort((a, b) => avg[b] - avg[a]);
+      const margin = avg[g.st] - avg[order.find((q) => q !== g.st)];
+      out.push({ t: g.f0 === 0 ? 0 : +t0.toFixed(2), name: stateName(g.st), st: g.st,
+        c: +Math.max(0, Math.min(1, margin / 0.12)).toFixed(2),
+        alt: order.filter((q) => q !== g.st).slice(0, 3).map(stateName) });
     }
     if (out.length) out[0].t = 0;
+    out.forEach((o) => delete o.st);
     if (onProgress) onProgress(1);
-    return { chords: out, key: estimateKey(sum), confidence: confSum / frames, duration };
+    return { chords: out, key, confidence: confSum / frames, duration, tuning: +(tau * 100).toFixed(0) };
   }
-
 
   /* ---------- Nada per nada (perkiraan) ----------
      Bass: YIN pada sinyal yang di-lowpass (satu nada per waktu).

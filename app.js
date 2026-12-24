@@ -571,14 +571,14 @@ function applyViews() { cur.el.lyr.hidden = !settings.views.lyrics; }
 
 function buildItems() {
   const S = cur, s = S.song;
-  S.items = s.chords.map((c) => {
+  S.items = s.chords.map((c, ix) => {
     const p = T.parse(c.name); if (!p) return null;
     let d = T.shift(p, s.transpose); if (settings.beginner) d = T.simplify(d);
-    return { t: c.t, c: d, name: T.name(d), orig: c.name };
+    return { t: c.t, c: d, name: T.name(d), orig: c.name, ix, conf: c.c, alt: c.alt };
   }).filter(Boolean);
   S.idx = -2; // paksa render ulang
   const strip = S.el.strip;
-  strip.replaceChildren(...S.items.map((it, i) => h('button', { class: 'chip', onclick: () => { S.player.seek(it.t); } }, it.name, h('small', {}, fmtT(it.t)))));
+  strip.replaceChildren(...S.items.map((it, i) => h('button', { class: 'chip' + (it.conf != null && it.conf < 0.3 ? ' unsure' : ''), onclick: () => { S.player.seek(it.t); } }, it.name + (it.conf != null && it.conf < 0.3 ? '?' : ''), h('small', {}, fmtT(it.t)))));
   strip.hidden = !S.items.length;
 }
 
@@ -616,6 +616,7 @@ function renderNow(force) {
       h('div', { class: 'notes' }, 'Nada: ' + notes + (it.c.bass != null && it.c.bass !== it.c.root ? ' · bass ' + T.MAJN[it.c.bass] : '')),
       h('div', { class: 'next' }, nx ? [h('span', {}, 'Berikutnya: '), h('b', { style: 'color:var(--tx);font-size:1.2em' }, nx.name), h('span', { class: 'cdt' }, '')] : 'Chord terakhir'),
       h('div', { class: 'cd' }, h('i')),
+      h('div', { class: 'row', style: 'margin:8px 0 0' }, it.conf != null && it.conf < 0.3 ? h('span', { class: 'tag' }, 'kurang yakin') : null, h('button', { class: 'pill sm', onclick: () => fixChord(it.ix) }, '✎ Ubah chord ini')),
       settings.beginner && it.orig && T.name(T.shift(T.parse(it.orig), S.song.transpose)) !== it.name ? h('div', { class: 'mut small' }, 'Asli: ' + T.name(T.shift(T.parse(it.orig), S.song.transpose))) : null));
   S.cd = { bar: S.el.now.querySelector('.cd i'), txt: S.el.now.querySelector('.cdt'), a: it.t, b: nx ? nx.t : null, last: '' };
   const P = S.el.panels, v = settings.views, parts = [];
@@ -633,6 +634,26 @@ function renderNow(force) {
   [...S.el.strip.children].forEach((c, k) => c.classList.toggle('on', k === i));
   scrollStrip(S, i, force);
   S.idx = i;
+}
+
+function fixChord(ix) {
+  const S = cur, song = S.song, c = song.chords[ix]; if (!c) return;
+  const apply = (name) => { c.name = name; c.c = 1; delete c.alt; saveSongs(); closeSheet(); buildItems(); buildLyrics(); renderNow(true); toast('Diubah ke ' + name); };
+  const root = h('select', {}, T.MAJN.map((n) => h('option', { value: n }, n)));
+  const qual = h('select', {}, [['', 'mayor'], ['m', 'minor'], ['7', '7'], ['m7', 'm7'], ['maj7', 'maj7'], ['sus4', 'sus4'], ['sus2', 'sus2'], ['dim', 'dim']].map(([v, l]) => h('option', { value: v }, l)));
+  const p0 = T.parse(c.name); if (p0) { root.value = T.MAJN[p0.root]; qual.value = ['', 'm', '7', 'm7', 'maj7', 'sus4', 'sus2', 'dim'].includes(p0.q) ? p0.q : ''; }
+  const sameAll = h('input', { type: 'checkbox', id: 'fx-all' });
+  const doApply = (name) => {
+    if (sameAll.checked) { const old = c.name; song.chords.forEach((x) => { if (x.name === old) { x.name = name; x.c = 1; delete x.alt; } }); }
+    apply(name);
+  };
+  openSheet([h('div', { class: 'row nowrap' }, h('h2', { class: 'grow' }, 'Ubah chord ' + c.name + ' di ' + fmtT(c.t)), h('button', { class: 'pill sm', onclick: closeSheet }, 'Batal')),
+    c.alt && c.alt.length ? [h('div', { class: 'lab' }, 'Kemungkinan lain dari analisis'), h('div', { class: 'row' }, c.alt.map((a) => h('button', { class: 'chip', onclick: () => doApply(a) }, a)))] : null,
+    h('div', { class: 'lab' }, 'Atau pilih sendiri'),
+    h('div', { class: 'row' }, root, qual, h('button', { class: 'pill sm pri', onclick: () => doApply(root.value + qual.value) }, 'Terapkan')),
+    h('label', { class: 'row nowrap', style: 'gap:10px' }, sameAll, h('span', { class: 'small' }, 'Ganti juga semua chord ' + c.name + ' lain di lagu ini')),
+    h('div', { class: 'row' }, h('button', { class: 'pill sm danger', onclick: () => { song.chords.splice(ix, 1); saveSongs(); closeSheet(); buildItems(); buildLyrics(); renderNow(true); } }, 'Hapus chord ini'))]);
+  $('#sheet').onclick = closeSheet;
 }
 
 function scrollStrip(S, i, force) {
@@ -755,7 +776,7 @@ function openEditor(song, tab) {
       const ta = h('textarea', { id: 'e-chords', placeholder: '0:00 Am\n0:04 F\n0:08 C\n0:12 G', spellcheck: 'false', autocapitalize: 'off' });
       ta.value = chordsToText(song.chords);
       const info = h('div', { class: 'mut small' });
-      const sync = () => { const { out, bad } = parseChordText(ta.value); song.chords = out; commit(); info.textContent = out.length + ' chord' + (bad.length ? ' · ' + bad.length + ' baris diabaikan: ' + bad.slice(0, 2).join(' | ') : ''); };
+      const sync = () => { const { out, bad } = parseChordText(ta.value); out.forEach((o) => { const old = song.chords.find((x) => Math.abs(x.t - o.t) < 0.06 && x.name === o.name); if (old && old.c != null) { o.c = old.c; o.alt = old.alt; } }); song.chords = out; commit(); info.textContent = out.length + ' chord' + (bad.length ? ' · ' + bad.length + ' baris diabaikan: ' + bad.slice(0, 2).join(' | ') : ''); };
       ta.addEventListener('input', sync); sync();
       const add = (name) => { const t = cur ? cur.player.time() : 0; ta.value = (ta.value.trim() ? ta.value.trimEnd() + '\n' : '') + fmtT(t, 1) + ' ' + name; sync(); ta.scrollTop = ta.scrollHeight; };
       const keyPc = (() => { const m = /^([A-G][b#]?)(m?)$/.exec(song.key || ''); const p = m && T.parse(m[1]); return p ? { root: p.root, minor: !!m[2] } : null; })();
@@ -819,7 +840,7 @@ function openEditor(song, tab) {
       k.value = song.key || '';
       [t, a, k].forEach((el) => el.addEventListener('input', () => { song.title = t.value; song.artist = a.value; song.key = k.value; saveSongs(); if ($('#ttl') && cur) $('#ttl').textContent = song.title; }));
       pane = h('div', {}, h('label', { class: 'field' }, h('span', {}, 'Judul'), t), h('label', { class: 'field' }, h('span', {}, 'Artis'), a), h('label', { class: 'field' }, h('span', {}, 'Kunci lagu'), k),
-        song.detect ? h('div', { class: 'mut small' }, 'Kepercayaan deteksi: ' + song.detect.conf + ' (makin dekat 1 makin pasti; di bawah ~0.6 anggap banyak yang salah).') : null,
+        song.detect ? h('div', { class: 'mut small' }, 'Chord bertanda ? kurang diyakini analisis (' + song.chords.filter((c) => c.c != null && c.c < 0.3).length + ' dari ' + song.chords.length + '). Periksa yang itu dulu.') : null,
         h('div', { class: 'row' }, h('button', { class: 'pill sm danger', onclick: async () => { if (!confirm('Hapus lagu "' + song.title + '"?')) return; songs = songs.filter((s) => s.id !== song.id); saveSongs(); await idbDel(song.id); closeSheet(); showLibrary(); } }, 'Hapus lagu')));
     }
     body.replaceChildren(tabs, pane);

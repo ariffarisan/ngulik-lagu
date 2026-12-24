@@ -97,3 +97,5 @@ textarea{min-height:140px;font-family:ui-monospace,Menlo,monospace;font-size:14p
 .cd{height:6px;border-radius:99px;background:var(--bg);overflow:hidden;margin-top:8px}
 .cd>i{display:block;height:100%;width:0;background:var(--root)}
 .cdt{color:var(--mut);margin-left:6px;font-variant-numeric:tabular-nums}
+
+.chip.unsure{border-style:dashed;color:#f3d48a}
